@@ -182,6 +182,20 @@ export default function Cloud({ user, onLogout }) {
     document.body.removeChild(a);
   }
 
+  // Просмотр без скачивания: картинка/видео/текст открываются в модалке
+  function previewItem(id) {
+    const it = find(id);
+    if (!it || it.type !== 'file') return;
+    setPreview(it);
+  }
+
+  // URL превью для строки списка (только картинки, из демо-хранилища)
+  function thumbOf(it) {
+    if (it.type !== 'file' || !it.data) return null;
+    const ext = it.name.split('.').pop().toLowerCase();
+    return ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(ext) ? it.data : null;
+  }
+
   function renameItem(id) {
     const it = find(id);
     if (!it) return;
