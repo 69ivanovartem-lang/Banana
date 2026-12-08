@@ -154,6 +154,47 @@ func handlePreviewFile(store *Store) http.HandlerFunc {
 	}
 }
 
+// handlePreviewThumb — маленькое превью для списка файлов.
+// Для картинок пережимает в JPEG на лету, для остальных типов отдаёт
+// сам файл (браузер всё равно скачает его целиком при показе).
+func handlePreviewThumb(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID := userIDFromContext(r.Context())
+		f, err := store.GetFileForUser(r.PathValue("id"), userID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		path, ok := store.blobFind(f.StorageKey)
+		if !ok {
+			writeError(w, http.StatusNotFound, "file data not found")
+			return
+		}
+		if f.FileType == "image" {
+			if data, ok := thumbnailFor(store, f.StorageKey); ok {
+				w.Header().Set("Content-Type", "image/jpeg")
+				w.Header().Set("Content-Disposition", "inline")
+				w.Header().Set("Cache-Control", "private, max-age=3600")
+				w.Write(data)
+				return
+			}
+		}
+		fh, err := os.Open(path)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "file data not found")
+			return
+		}
+		defer fh.Close()
+		ct := f.ContentType
+		if f.FileType == "code" {
+			ct = "text/plain; charset=utf-8"
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Content-Disposition", "inline")
+		http.ServeContent(w, r, f.Name, f.UpdatedAt, fh)
+	}
+}
+
 func handleDeleteFile(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID := userIDFromContext(r.Context())
