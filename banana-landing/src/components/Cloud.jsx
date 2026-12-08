@@ -1,6 +1,24 @@
 import { useState, useEffect, useRef } from 'react';
+import PreviewModal from './PreviewModal.jsx';
 
 const QUOTA = 10 * 1024 * 1024 * 1024; // 10 ГБ
+
+const IMG_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'avif'];
+const VID_EXT = ['mp4', 'webm', 'mov', 'mkv', 'avi'];
+const AUD_EXT = ['mp3', 'wav', 'ogg', 'flac', 'm4a'];
+const TXT_EXT = ['txt', 'md', 'log', 'csv', 'json', 'yml', 'yaml', 'ini', 'env', 'xml', 'html', 'css', 'js', 'jsx', 'ts', 'tsx', 'py', 'go', 'java', 'c', 'cpp', 'h', 'sh', 'sql', 'srt'];
+
+// Определяем тип для модалки предпросмотра по имени/DataURL
+function previewKind(name, dataUrl) {
+  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  const mime = (dataUrl || '').slice(5, (dataUrl || '').indexOf(',') > 0 ? (dataUrl || '').indexOf(',') : 5);
+  if (IMG_EXT.includes(ext) || /^image\//.test(mime)) return 'image';
+  if (VID_EXT.includes(ext) || /^video\//.test(mime)) return 'video';
+  if (AUD_EXT.includes(ext) || /^audio\//.test(mime)) return 'audio';
+  if (ext === 'pdf' || mime === 'application/pdf') return 'pdf';
+  if (TXT_EXT.includes(ext) || /^text\//.test(mime)) return 'code';
+  return 'other';
+}
 
 function uid() {
   return 'id_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -87,6 +105,7 @@ export default function Cloud({ user, onLogout }) {
   const [nav, setNav] = useState({ parent: null, view: 'files', search: '' });
   const [used, setUsed] = useState(totalUsed);
   const [toast, setToast] = useState(null);
+  const [preview, setPreview] = useState(null); // {file, src} — открытая модалка просмотра
   const fileInput = useRef(null);
 
   useEffect(() => {
@@ -186,7 +205,8 @@ export default function Cloud({ user, onLogout }) {
   function previewItem(id) {
     const it = find(id);
     if (!it || it.type !== 'file') return;
-    setPreview(it);
+    const kind = previewKind(it.name, it.data);
+    setPreview({ file: { ...it, fileType: kind }, src: it.data });
   }
 
   // URL превью для строки списка (только картинки, из демо-хранилища)
@@ -334,6 +354,9 @@ export default function Cloud({ user, onLogout }) {
                     onClick={() => it.type === 'folder' && !inTrash && openFolder(it.id)}
                     onDoubleClick={() => it.type === 'folder' && !inTrash && openFolder(it.id)}>
                     <span className="file-ico">{itemIcon(it)}</span>
+                    {thumbOf(it) ? (
+                      <img className="file-thumb" src={thumbOf(it)} alt="" onClick={() => previewItem(it.id)} />
+                    ) : null}
                     <span className="fname">{it.name}</span>
                   </div>
                   <div className="file-size">{it.type === 'folder' ? '—' : formatBytes(it.size)}</div>
@@ -351,6 +374,7 @@ export default function Cloud({ user, onLogout }) {
                       </>
                     ) : (
                       <>
+                        <button className="icon-btn" onClick={() => previewItem(it.id)} title="Просмотр без скачивания">👁</button>
                         <button className="icon-btn" onClick={() => downloadFile(it.id)}>⬇️</button>
                         <button className="icon-btn" onClick={() => renameItem(it.id)}>✏️</button>
                         <button className="icon-btn danger" onClick={() => deleteItem(it.id)}>🗑️</button>
@@ -363,6 +387,10 @@ export default function Cloud({ user, onLogout }) {
           )}
         </main>
       </div>
+
+      {preview && (
+        <PreviewModal file={preview.file} src={preview.src} onClose={() => setPreview(null)} />
+      )}
     </div>
   );
 }
