@@ -86,6 +86,7 @@ type fileResponse struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 	DownloadURL string    `json:"downloadUrl"`
 	PreviewURL  string    `json:"previewUrl"`
+	ThumbURL    string    `json:"thumbUrl"`
 }
 
 type folderResponse struct {

@@ -59,6 +59,7 @@ func toFileResponse(f FileMeta) fileResponse {
 		FileType: f.FileType, FolderID: f.FolderID, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt,
 		DownloadURL: "/api/v1/files/" + f.ID + "/download",
 		PreviewURL:  "/api/v1/files/" + f.ID + "/preview",
+		ThumbURL:    "/api/v1/files/" + f.ID + "/thumb",
 	}
 }
 

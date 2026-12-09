@@ -17,6 +17,7 @@ var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrNotFound           = errors.New("not found")
 	ErrInvalidParent      = errors.New("invalid parent folder")
+	ErrNameTaken          = errors.New("name already taken")
 )
 
 type Store struct {
@@ -207,6 +208,25 @@ func (s *Store) RenameFolder(folderID, userID, newName string) (Folder, error) {
 	s.db.Folders[folderID] = f
 	if err := s.saveLocked(); err != nil {
 		return Folder{}, err
+	}
+	return f, nil
+}
+
+func (s *Store) RenameFile(fileID, userID, newName string) (FileMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.db.Files[fileID]
+	if !ok || f.UserID != userID {
+		return FileMeta{}, ErrNotFound
+	}
+	if s.nameExists(userID, f.FolderID, newName, fileID) {
+		return FileMeta{}, ErrNameTaken
+	}
+	f.Name = newName
+	f.UpdatedAt = time.Now().UTC()
+	s.db.Files[fileID] = f
+	if err := s.saveLocked(); err != nil {
+		return FileMeta{}, err
 	}
 	return f, nil
 }

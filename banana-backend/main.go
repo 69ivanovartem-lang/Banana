@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/prometheus/client_golang/prometheus/promhttp" // <-- ДОБАВЛЕН ИМПОРТ
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 type router struct {
@@ -25,6 +25,8 @@ type router struct {
 	hGetFile       http.HandlerFunc
 	hDownloadFile  http.HandlerFunc
 	hPreviewFile   http.HandlerFunc
+	hThumbFile     http.HandlerFunc
+	hRenameFile    http.HandlerFunc
 	hDeleteFile    http.HandlerFunc
 	hMoveFile      http.HandlerFunc
 	hListTrash     http.HandlerFunc
@@ -55,6 +57,8 @@ func newRouter(s *Store, maxUpload int64, quota int64) *router {
 	rt.hGetFile = auth(handleGetFile(s))
 	rt.hDownloadFile = auth(handleDownloadFile(s))
 	rt.hPreviewFile = auth(handlePreviewFile(s))
+	rt.hThumbFile = auth(handlePreviewThumb(s))
+	rt.hRenameFile = auth(handleRenameFile(s))
 	rt.hDeleteFile = auth(handleDeleteFile(s))
 	rt.hMoveFile = auth(handleMoveFile(s))
 	rt.hListTrash = auth(handleListTrash(s))
@@ -119,6 +123,9 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case api && len(parts) == 5 && parts[2] == "files" && parts[4] == "preview" && m == "GET":
 		r.SetPathValue("id", parts[3])
 		rt.hPreviewFile(w, r)
+	case api && len(parts) == 5 && parts[2] == "files" && parts[4] == "thumb" && m == "GET":
+		r.SetPathValue("id", parts[3])
+		rt.hThumbFile(w, r)
 	case api && len(parts) == 5 && parts[2] == "files" && parts[4] == "download" && m == "GET":
 		r.SetPathValue("id", parts[3])
 		rt.hDownloadFile(w, r)
@@ -153,6 +160,8 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch m {
 		case "GET":
 			rt.hGetFile(w, r)
+		case "PATCH":
+			rt.hRenameFile(w, r)
 		case "DELETE":
 			rt.hDeleteFile(w, r)
 		default:
@@ -203,6 +212,13 @@ func main() {
 	// ==========================
 
 	slog.Info("Banana started", "addr", addr+":"+port, "dataDir", dataDir, "webDir", webDir())
+
+	// Превью картинок генерируем в фоне — интерфейс не ждём
+	go func() {
+		if n := GenerateMissingThumbs(store); n > 0 {
+			slog.Info("thumbnails generated", "count", n)
+		}
+	}()
 
 	if addrs, err := net.InterfaceAddrs(); err == nil {
 		for _, a := range addrs {
