@@ -42,7 +42,7 @@ export default function PreviewModal({ file, src, onClose }) {
     }
     return (
       <div className="pv-note">
-        Для этого типа предпросмотр не сделан.
+        Для этого типа предпросмотр недоступен.
         <a className="pv-open" href={src} target="_blank" rel="noreferrer">Открыть в новой вкладке ↗</a>
       </div>
     );

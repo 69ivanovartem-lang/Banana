@@ -303,7 +303,7 @@
       .file-date { display: none; }
     }
     /* ---------- Предпросмотр без скачивания ---------- */
-    .file-thumb { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; cursor: pointer; flex-shrink: 0; border: 1px solid rgba(255,255,255,.12); }
+    .file-thumb { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; cursor: pointer; flex-shrink: 0; border: 1px solid rgba(255,255,255,.12); background: #0b0b0b; }
     .pv-overlay { position: fixed; inset: 0; z-index: 1000; background: rgba(8,8,16,.78); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 24px; animation: pvFade .18s ease; }
     @keyframes pvFade { from { opacity: 0; } to { opacity: 1; } }
     .pv-modal { background: #14141f; border: 1px solid rgba(255,255,255,.1); border-radius: 16px; width: min(960px, 100%); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 80px rgba(0,0,0,.55); }
@@ -328,6 +328,8 @@
       .cloud-main { padding: 18px 14px; }
     }
   </style>
+  <!-- Стили предпросмотра офисных документов (Word/Excel/PPT/…) -->
+  <link rel="stylesheet" href="preview.css" />
 </head>
 <body>
   <!-- ================= ПОСАДОЧНАЯ СТРАНИЦА ================= -->
@@ -411,7 +413,7 @@
   <section class="section" id="auth">
     <h2 class="section-title reveal" style="text-align: center;">Начни прямо <span class="y">сейчас</span></h2>
     <p class="section-sub reveal" style="text-align: center; margin: 0 auto 48px;">
-      Зарегистрируйся по никнейму и получи 10 ГБ облачного пространства бесплатно.
+      Зарегистрируйся и получи облачное пространство на сервере BANANA бесплатно.
     </p>
     <div class="auth-wrap reveal">
       <div class="tabs">
@@ -421,8 +423,8 @@
       <div class="session-note" id="sessionNote" hidden></div>
       <form id="authForm" novalidate>
         <div class="field">
-          <label for="nickname">Никнейм</label>
-          <input type="text" id="nickname" placeholder="banan_king" autocomplete="username" />
+          <label for="email">Email</label>
+          <input type="email" id="email" placeholder="you@college.ru" autocomplete="username" />
         </div>
         <div class="field">
           <label for="password">Пароль (минимум 8 символов)</label>
@@ -448,7 +450,7 @@
     </div>
   </footer>
 
-  <!-- ================= ИНТЕРФЕЙС ОБЛАКА (MVP) ================= -->
+  <!-- ================= ИНТЕРФЕЙС ОБЛАКА ================= -->
   <div class="cloud" id="cloudView" hidden>
     <div class="cloud-top">
       <a class="logo" style="cursor: pointer;" id="cloudLogo">
@@ -470,7 +472,7 @@
         <div class="storage-box">
           <div class="lbl">Занято в облаке</div>
           <div class="storage-bar"><div class="fill" id="storageFill"></div></div>
-          <div class="val" id="storageVal">0 Байт из 10 ГБ</div>
+          <div class="val" id="storageVal">—</div>
         </div>
       </aside>
 
@@ -502,6 +504,9 @@
 
   <div class="cloud-toast" id="toast"></div>
 
+  <!-- Движок предпросмотра: Word/Excel/PPT/PDF/текст/Markdown/HTML/RTF/ZIP -->
+  <script src="preview.js"></script>
+
   <script>
     (function () {
       'use strict';
@@ -513,7 +518,6 @@
           return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
         });
       }
-      function uid() { return 'id_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
       function formatBytes(b) {
         if (!b && b !== 0) return '—';
         var units = ['Байт', 'КБ', 'МБ', 'ГБ', 'ТБ'];
@@ -522,6 +526,7 @@
         return (i === 0 ? b : b.toFixed(1).replace('.0', '')) + ' ' + units[i];
       }
       function formatDate(ts) {
+        if (!ts) return '—';
         var d = new Date(ts);
         return d.toLocaleDateString('ru-RU') + ', ' + d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
       }
@@ -534,51 +539,57 @@
         toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2600);
       }
 
+      /* ===================== API-КЛИЕНТ ===================== */
+      var API = '/api/v1';
+      var QUOTA_FALLBACK = 10 * 1024 * 1024 * 1024;
+
+      var token = localStorage.getItem('banana_token') || sessionStorage.getItem('banana_token') || null;
+      var savedEmail = localStorage.getItem('banana_email') || sessionStorage.getItem('banana_email') || '';
+      var currentUser = null;
+
+      function api(method, path, body, form) {
+        var h = {};
+        if (token) h['Authorization'] = 'Bearer ' + token;
+        var opts = { method: method, headers: h };
+        if (form) {
+          opts.body = form;
+        } else if (body !== undefined) {
+          h['Content-Type'] = 'application/json';
+          opts.body = JSON.stringify(body);
+        }
+        return fetch(API + path, opts).then(function (r) {
+          return r.text().then(function (t) {
+            var j = null;
+            try { j = t ? JSON.parse(t) : null; } catch (e) { /* не JSON */ }
+            if (!r.ok) {
+              if (r.status === 401 && currentUser) forceLogout();
+              var msg = (j && j.error && j.error.message) || ('Ошибка ' + r.status);
+              var err = new Error(msg);
+              err.status = r.status;
+              throw err;
+            }
+            return j || {};
+          });
+        });
+      }
+
+      // Ответы разных эндпоинтов могут называть поля по-разному — берём первое подходящее
+      function pickArr(j, keys) {
+        if (Array.isArray(j)) return j;
+        for (var i = 0; i < keys.length; i++) if (Array.isArray(j[keys[i]])) return j[keys[i]];
+        return [];
+      }
+      function pickNum(j, keys) {
+        for (var i = 0; i < keys.length; i++) if (typeof j[keys[i]] === 'number') return j[keys[i]];
+        return null;
+      }
+      function pickToken(j) {
+        return j.token || (j.session && j.session.token) || (j.user && j.user.token) || j.accessToken || null;
+      }
+
       /* ===================== АВТОРИЗАЦИЯ ===================== */
-      var USERS_KEY = 'banana_users';
-      var SESSION_KEY = 'banana_session';
-      var MIN_PASSWORD = 8;
-      var MIN_NICKNAME = 3;
-
-      // Демо-хэш пароля. На настоящем бэкенде (Go) пароль хэшируется
-      // через bcrypt — здесь только чтобы не хранить его открытым текстом.
-      function hashPassword(str) {
-        var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-        for (var i = 0; i < str.length; i++) {
-          var ch = str.charCodeAt(i);
-          h1 = Math.imul(h1 ^ ch, 2654435761);
-          h2 = Math.imul(h2 ^ ch, 1597334677);
-        }
-        h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-        h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-        return (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16);
-      }
-
-      function getUsers() {
-        try { return JSON.parse(localStorage.getItem(USERS_KEY)) || {}; }
-        catch (e) { return {}; }
-      }
-
-      function setSession(nickname, remember) {
-        // Галочка «запомнить меня»: localStorage — навсегда, sessionStorage — до закрытия браузера
-        if (remember) {
-          localStorage.setItem(SESSION_KEY, nickname);
-          sessionStorage.removeItem(SESSION_KEY);
-        } else {
-          sessionStorage.setItem(SESSION_KEY, nickname);
-          localStorage.removeItem(SESSION_KEY);
-        }
-      }
-      function getSession() {
-        return localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY);
-      }
-      function clearSession() {
-        localStorage.removeItem(SESSION_KEY);
-        sessionStorage.removeItem(SESSION_KEY);
-      }
-
       var form = $('authForm');
-      var nicknameInput = $('nickname');
+      var emailInput = $('email');
       var passwordInput = $('password');
       var rememberInput = $('rememberMe');
       var submitBtn = $('submitBtn');
@@ -599,7 +610,6 @@
           : 'Нет аккаунта? <a data-goto="register">Зарегистрироваться</a>';
         showMsg('', '');
       }
-
       function showMsg(text, type) {
         msgEl.textContent = text;
         msgEl.className = 'auth-msg' + (type ? ' ' + type : '');
@@ -619,41 +629,62 @@
         });
       });
 
+      function saveSession(tok, email, remember) {
+        token = tok;
+        var store = remember ? localStorage : sessionStorage;
+        var other = remember ? sessionStorage : localStorage;
+        store.setItem('banana_token', tok);
+        store.setItem('banana_email', email);
+        other.removeItem('banana_token');
+        other.removeItem('banana_email');
+      }
+      function clearSession() {
+        token = null;
+        localStorage.removeItem('banana_token');
+        localStorage.removeItem('banana_email');
+        sessionStorage.removeItem('banana_token');
+        sessionStorage.removeItem('banana_email');
+      }
+
       form.addEventListener('submit', function (e) {
         e.preventDefault();
-        var nickname = nicknameInput.value.trim();
+        var email = emailInput.value.trim().toLowerCase();
         var password = passwordInput.value;
+        if (!email || !password) { showMsg('Заполните все поля', 'err'); return; }
+        if (email.indexOf('@') < 1 || email.indexOf('.') < 0) { showMsg('Введите корректный email', 'err'); return; }
+        if (password.length < 8) { showMsg('Пароль должен быть не короче 8 символов', 'err'); return; }
 
-        if (!nickname || !password) { showMsg('Заполните все поля', 'err'); return; }
-        if (nickname.length < MIN_NICKNAME) { showMsg('Никнейм должен быть не короче ' + MIN_NICKNAME + ' символов', 'err'); return; }
-        if (password.length < MIN_PASSWORD) { showMsg('Пароль должен быть не короче ' + MIN_PASSWORD + ' символов', 'err'); return; }
-
-        var users = getUsers();
-        var key = nickname.toLowerCase();
-
-        if (mode === 'register') {
-          if (users[key]) { showMsg('Такой никнейм уже занят — придумай другой', 'err'); return; }
-          users[key] = { nickname: nickname, passwordHash: hashPassword(password), createdAt: Date.now() };
-          localStorage.setItem(USERS_KEY, JSON.stringify(users));
-          setSession(nickname, rememberInput.checked);
-          form.reset(); rememberInput.checked = true;
-          enterCloud(nickname);
-        } else {
-          var user = users[key];
-          if (!user) { showMsg('Пользователь с таким никнеймом не найден', 'err'); return; }
-          if (user.passwordHash !== hashPassword(password)) { showMsg('Неверный пароль', 'err'); return; }
-          setSession(user.nickname, rememberInput.checked);
-          form.reset(); rememberInput.checked = true;
-          enterCloud(user.nickname);
-        }
+        submitBtn.disabled = true;
+        var path = mode === 'register' ? '/auth/register' : '/auth/login';
+        api('POST', path, { email: email, password: password })
+          .then(function (j) {
+            var tok = pickToken(j);
+            if (!tok && mode === 'register') {
+              // если регистрация не возвращает токен — логинимся следом
+              return api('POST', '/auth/login', { email: email, password: password }).then(pickToken);
+            }
+            return tok;
+          })
+          .then(function (tok) {
+            if (!tok) throw new Error('Сервер не вернул токен сессии');
+            saveSession(tok, email, rememberInput.checked);
+            form.reset(); rememberInput.checked = true;
+            enterCloud(email);
+          })
+          .catch(function (err) { showMsg(err.message, 'err'); })
+          .then(function () { submitBtn.disabled = false; });
       });
 
       function updateSessionNote() {
-        var nick = getSession();
-        if (nick) {
+        var email = localStorage.getItem('banana_email') || sessionStorage.getItem('banana_email');
+        var tok = localStorage.getItem('banana_token') || sessionStorage.getItem('banana_token');
+        if (email && tok) {
           sessionNote.hidden = false;
-          sessionNote.innerHTML = 'Вы вошли как <b>' + escapeHtml(nick) + '</b> — <a id="goCloudLink" style="color: var(--accent); cursor: pointer;">перейти в облако</a> · <a data-goto="logout" style="color: var(--accent); cursor: pointer;">выйти</a>';
-          $('goCloudLink').addEventListener('click', function () { enterCloud(nick); });
+          sessionNote.innerHTML = 'Вы вошли как <b>' + escapeHtml(email) + '</b> — <a id="goCloudLink" style="color: var(--accent); cursor: pointer;">перейти в облако</a> · <a data-goto="logout" style="color: var(--accent); cursor: pointer;">выйти</a>';
+          $('goCloudLink').addEventListener('click', function () {
+            token = tok;
+            enterCloud(email);
+          });
         } else {
           sessionNote.hidden = true;
           sessionNote.innerHTML = '';
@@ -661,14 +692,30 @@
       }
       sessionNote.addEventListener('click', function (e) {
         if (e.target.getAttribute && e.target.getAttribute('data-goto') === 'logout') {
-          clearSession();
-          updateSessionNote();
-          showMsg('Вы вышли из аккаунта', '');
+          doLogout();
         }
       });
 
-      /* ===================== ОБЛАКО (MVP) ===================== */
-      var cloudView = $('cloudView');
+      function doLogout() {
+        if (token) api('POST', '/auth/logout').catch(function () {});
+        clearSession();
+        currentUser = null;
+        $('cloudView').hidden = true;
+        document.body.classList.remove('in-cloud');
+        updateSessionNote();
+        window.scrollTo(0, 0);
+        showMsg('Вы вышли из аккаунта', '');
+      }
+      function forceLogout() {
+        clearSession();
+        currentUser = null;
+        $('cloudView').hidden = true;
+        document.body.classList.remove('in-cloud');
+        updateSessionNote();
+        showMsg('Сессия истекла — войдите снова', 'err');
+      }
+
+      /* ===================== ОБЛАКО (через API бэкенда) ===================== */
       var fileListEl = $('fileList');
       var breadcrumbEl = $('breadcrumb');
       var searchInput = $('searchInput');
@@ -678,135 +725,158 @@
       var fileInput = $('fileInput');
       var sideLinks = Array.prototype.slice.call(document.querySelectorAll('.side-link'));
 
-      var QUOTA = 10 * 1024 * 1024 * 1024; // 10 ГБ
-
-      var currentUser = null;
-      var fsKey = null;
-
-      // Состояние навигации: папка (null = корень) и режим (files / trash)
-      var nav = { parent: null, view: 'files', search: '' };
-      var pathCache = []; // цепочка открытых папок для хлебных крошек
-
-      function getFS() {
-        try { return JSON.parse(localStorage.getItem(fsKey)) || { items: [] }; }
-        catch (e) { return { items: [] }; }
-      }
-      function saveFS(fs) {
-        localStorage.setItem(fsKey, JSON.stringify(fs));
-      }
-
-      // Стартовая структура: Аудитории → группы → общая/личная папки (по ТЗ)
-      function seedFS(nickname) {
-        function folder(name, parent) {
-          return { id: uid(), name: name, type: 'folder', parent: parent, size: 0, data: null, created: Date.now() };
-        }
-        var items = [];
-        var a1 = folder('Аудитория 305', null); items.push(a1);
-        var a2 = folder('Аудитория 412', null); items.push(a2);
-
-        var g1 = folder('Группа ИС-21', a1.id); items.push(g1);
-        var g2 = folder('Группа ИС-22', a1.id); items.push(g2);
-        var g3 = folder('Группа ИС-31', a2.id); items.push(g3);
-
-        [g1, g2, g3].forEach(function (g) {
-          items.push(folder('Общая папка', g.id));
-          items.push(folder('Личная папка — ' + nickname, g.id));
-        });
-        return { items: items };
-      }
-
-      function ensureFS(nickname) {
-        if (!localStorage.getItem(fsKey)) {
-          saveFS(seedFS(nickname));
-        }
-      }
-
-      function findItem(fs, id) {
-        for (var i = 0; i < fs.items.length; i++) if (fs.items[i].id === id) return fs.items[i];
-        return null;
-      }
-      function childrenOf(fs, parent) {
-        return fs.items.filter(function (it) { return it.parent === parent; });
-      }
-      function nameExists(fs, parent, name, exceptId) {
-        return fs.items.some(function (it) {
-          return it.parent === parent && it.id !== exceptId && it.name.toLowerCase() === name.toLowerCase();
-        });
-      }
-
-      // Занятое место по ВСЕМУ облаку (все пользователи, без корзины) — пункт ТЗ
-      function totalUsed() {
-        var used = 0;
-        for (var i = 0; i < localStorage.length; i++) {
-          var k = localStorage.key(i);
-          if (k && k.indexOf('banana_fs_') === 0) {
-            try {
-              var fs = JSON.parse(localStorage.getItem(k)) || { items: [] };
-              fs.items.forEach(function (it) {
-                if (it.type === 'file' && it.parent !== 'trash') used += it.size || 0;
-              });
-            } catch (e) { /* ignore */ }
-          }
-        }
-        return used;
-      }
+      var nav = { folder: null, view: 'files', search: '' };
+      var chain = []; // [{id, name}] — путь открытых папок
+      var cache = { files: [], folders: [], trash: [] };
+      var usage = { used: 0, quota: QUOTA_FALLBACK };
+      var busy = false;
 
       function updateStorageBar() {
-        var used = totalUsed();
-        var pct = Math.min(100, (used / QUOTA) * 100);
+        var pct = Math.min(100, (usage.used / usage.quota) * 100);
         $('storageFill').style.width = pct.toFixed(2) + '%';
-        $('storageVal').textContent = formatBytes(used) + ' из ' + formatBytes(QUOTA);
+        $('storageVal').textContent = formatBytes(usage.used) + ' из ' + formatBytes(usage.quota);
       }
 
-      function itemIcon(it) {
-        if (it.type === 'folder') return '📁';
-        var ext = it.name.split('.').pop().toLowerCase();
-        if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg'].indexOf(ext) >= 0) return '🖼️';
-        if (['mp4', 'mov', 'avi', 'mkv'].indexOf(ext) >= 0) return '🎬';
-        if (['mp3', 'wav', 'ogg', 'flac'].indexOf(ext) >= 0) return '🎵';
-        if (['zip', 'rar', '7z', 'tar'].indexOf(ext) >= 0) return '📦';
+      function loadUsage() {
+        return api('GET', '/usage').then(function (j) {
+          var used = pickNum(j, ['used', 'usedBytes', 'used_bytes', 'totalUsed']);
+          var quota = pickNum(j, ['quota', 'quotaBytes', 'quota_bytes', 'limit']);
+          usage.used = used != null ? used : 0;
+          usage.quota = quota || QUOTA_FALLBACK;
+          updateStorageBar();
+        }).catch(function () {});
+      }
+
+      function loadView() {
+        if (nav.view === 'trash') {
+          return api('GET', '/trash').then(function (j) {
+            cache.trash = pickArr(j, ['items', 'trash']);
+            render();
+          });
+        }
+        var fid = nav.folder || '';
+        return Promise.all([
+          api('GET', '/files?folderID=' + encodeURIComponent(fid)),
+          api('GET', '/folders?parentID=' + encodeURIComponent(fid))
+        ]).then(function (res) {
+          cache.files = pickArr(res[0], ['items', 'files']);
+          cache.folders = pickArr(res[1], ['items', 'folders']);
+          render();
+        });
+      }
+
+      function refresh() {
+        return Promise.all([loadView(), loadUsage()]).catch(function (err) {
+          if (err && err.status !== 401) toast(err.message);
+        });
+      }
+
+      function itemIcon(name, type) {
+        if (type === 'folder') return '📁';
+        var ext = String(name).split('.').pop().toLowerCase();
+        if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'avif'].indexOf(ext) >= 0) return '🖼️';
+        if (['mp4', 'mov', 'avi', 'mkv', 'webm'].indexOf(ext) >= 0) return '🎬';
+        if (['mp3', 'wav', 'ogg', 'flac', 'm4a'].indexOf(ext) >= 0) return '🎵';
+        if (['zip', 'rar', '7z', 'tar', 'gz'].indexOf(ext) >= 0) return '📦';
         if (['pdf'].indexOf(ext) >= 0) return '📕';
-        if (['doc', 'docx', 'txt', 'rtf', 'md'].indexOf(ext) >= 0) return '📄';
-        if (['xls', 'xlsx', 'csv'].indexOf(ext) >= 0) return '📊';
-        if (['ppt', 'pptx'].indexOf(ext) >= 0) return '📽️';
-        if (['go', 'js', 'jsx', 'py', 'java', 'c', 'cpp', 'html', 'css', 'sql'].indexOf(ext) >= 0) return '💻';
+        if (['doc', 'docx', 'txt', 'rtf', 'md', 'odt'].indexOf(ext) >= 0) return '📄';
+        if (['xls', 'xlsx', 'csv', 'ods'].indexOf(ext) >= 0) return '📊';
+        if (['ppt', 'pptx', 'odp'].indexOf(ext) >= 0) return '📽️';
+        if (['go', 'js', 'jsx', 'py', 'java', 'c', 'cpp', 'html', 'css', 'sql', 'ts', 'kt', 'swift'].indexOf(ext) >= 0) return '💻';
         return '📃';
+      }
+
+      function previewKind(name, mime) {
+        return window.BananaPreview ? window.BananaPreview.kind(name, mime || '') : 'other';
+      }
+      function thumbUrl(id) {
+        return API + '/files/' + id + '/thumb?token=' + encodeURIComponent(token || '');
       }
 
       /* ---------- Рендер ---------- */
       function render() {
-        var fs = getFS();
         var inTrash = nav.view === 'trash';
-        var parent = inTrash ? 'trash' : nav.parent;
 
-        // Хлебные крошки
-        var crumbs = inTrash
-          ? [{ name: 'Корзина', id: 'trash' }]
-          : buildCrumbs(fs);
+        var crumbs = [{ name: '🍌 Моё облако', id: null }];
+        if (inTrash) crumbs.push({ name: 'Корзина', id: 'trash' });
+        else chain.forEach(function (c) { crumbs.push(c); });
         breadcrumbEl.innerHTML = crumbs.map(function (c, i) {
           var isLast = i === crumbs.length - 1;
           var cls = isLast ? 'class="current"' : '';
-          return '<a ' + (isLast ? '' : 'data-crumb="' + c.id + '"') + ' ' + cls + '>' + escapeHtml(c.name) + '</a>';
+          return '<a ' + (isLast ? '' : 'data-crumb="' + (c.id === null ? 'null' : c.id) + '"') + ' ' + cls + '>' + escapeHtml(c.name) + '</a>';
         }).join('<span class="sep">/</span>');
 
-        // Видимость кнопок
         newFolderBtn.hidden = inTrash;
         uploadBtn.hidden = inTrash;
         emptyTrashBtn.hidden = !inTrash;
         searchInput.placeholder = inTrash ? '🔍 Поиск в корзине…' : '🔍 Поиск в папке…';
 
-        // Элементы
-        var items = childrenOf(fs, parent);
         var q = nav.search.trim().toLowerCase();
-        if (q) {
-          items = items.filter(function (it) { return it.name.toLowerCase().indexOf(q) >= 0; });
-        }
-        items.sort(function (a, b) {
-          if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
-          return a.name.localeCompare(b.name, 'ru');
-        });
+        var rows = '';
+        var count = 0;
 
-        if (!items.length) {
+        if (inTrash) {
+          var tr = cache.trash.filter(function (it) {
+            return !q || String(it.originalName || '').toLowerCase().indexOf(q) >= 0;
+          });
+          count = tr.length;
+          rows = tr.map(function (it) {
+            var name = it.originalName || '(без имени)';
+            return '<div class="file-row">' +
+              '<div class="file-name" data-act="none" data-id="' + it.id + '">' +
+                '<span class="file-ico">' + itemIcon(name, it.type) + '</span>' +
+                '<span class="fname">' + escapeHtml(name) + '</span>' +
+              '</div>' +
+              '<div class="file-size">' + formatBytes(it.size) + '</div>' +
+              '<div class="file-date">' + formatDate(it.deletedAt) + '</div>' +
+              '<div class="file-actions">' +
+                '<button class="icon-btn" data-act="restore" data-id="' + it.id + '" title="Восстановить">♻️ Восстановить</button>' +
+                '<button class="icon-btn danger" data-act="purge" data-id="' + it.id + '" title="Удалить навсегда">✖</button>' +
+              '</div>' +
+            '</div>';
+          }).join('');
+        } else {
+          var folders = cache.folders.filter(function (fo) {
+            return !q || String(fo.name || '').toLowerCase().indexOf(q) >= 0;
+          });
+          var files = cache.files.filter(function (f) {
+            return !q || String(f.name || '').toLowerCase().indexOf(q) >= 0;
+          });
+          count = folders.length + files.length;
+          rows = folders.map(function (fo) {
+            return '<div class="file-row">' +
+              '<div class="file-name" data-act="open" data-id="' + fo.id + '" data-name="' + escapeHtml(fo.name) + '">' +
+                '<span class="file-ico">📁</span>' +
+                '<span class="fname">' + escapeHtml(fo.name) + '</span>' +
+              '</div>' +
+              '<div class="file-size">' + (fo.size ? formatBytes(fo.size) : '—') + '</div>' +
+              '<div class="file-date">' + formatDate(fo.createdAt) + '</div>' +
+              '<div class="file-actions">' +
+                '<button class="icon-btn" data-act="rename-folder" data-id="' + fo.id + '" title="Переименовать">✏️</button>' +
+                '<button class="icon-btn danger" data-act="delete-folder" data-id="' + fo.id + '" title="В корзину">🗑️</button>' +
+              '</div>' +
+            '</div>';
+          }).join('') + files.map(function (f) {
+            var isImg = previewKind(f.name, f.contentType) === 'image';
+            return '<div class="file-row">' +
+              '<div class="file-name" data-act="preview" data-id="' + f.id + '">' +
+                '<span class="file-ico">' + itemIcon(f.name, 'file') + '</span>' +
+                (isImg ? '<img class="file-thumb" src="' + thumbUrl(f.id) + '" alt="" data-act="preview" data-id="' + f.id + '">' : '') +
+                '<span class="fname">' + escapeHtml(f.name) + '</span>' +
+              '</div>' +
+              '<div class="file-size">' + formatBytes(f.size) + '</div>' +
+              '<div class="file-date">' + formatDate(f.updatedAt || f.createdAt) + '</div>' +
+              '<div class="file-actions">' +
+                '<button class="icon-btn" data-act="preview" data-id="' + f.id + '" title="Просмотр без скачивания">👁</button>' +
+                '<button class="icon-btn" data-act="download" data-id="' + f.id + '" title="Скачать">⬇️</button>' +
+                '<button class="icon-btn" data-act="rename-file" data-id="' + f.id + '" title="Переименовать">✏️</button>' +
+                '<button class="icon-btn danger" data-act="delete-file" data-id="' + f.id + '" title="В корзину">🗑️</button>' +
+              '</div>' +
+            '</div>';
+          }).join('');
+        }
+
+        if (!count) {
           fileListEl.innerHTML = '<div class="empty-state"><div class="big">' +
             (q ? '🔍' : (inTrash ? '🗑️' : '🍌')) + '</div><div>' +
             (q ? 'Ничего не найдено по запросу «' + escapeHtml(nav.search) + '»'
@@ -814,281 +884,154 @@
             '</div></div>';
           return;
         }
-
-        var rows = items.map(function (it) {
-          var actions;
-          if (inTrash) {
-            actions = '<button class="icon-btn" data-act="restore" data-id="' + it.id + '" title="Восстановить">♻️ Восстановить</button>' +
-                      '<button class="icon-btn danger" data-act="purge" data-id="' + it.id + '" title="Удалить навсегда">✖</button>';
-          } else if (it.type === 'folder') {
-            actions = '<button class="icon-btn" data-act="rename" data-id="' + it.id + '" title="Переименовать">✏️</button>' +
-                      '<button class="icon-btn danger" data-act="delete" data-id="' + it.id + '" title="В корзину">🗑️</button>';
-          } else {
-            actions = '<button class="icon-btn" data-act="preview" data-id="' + it.id + '" title="Просмотр без скачивания">👁</button>' +
-                      '<button class="icon-btn" data-act="download" data-id="' + it.id + '" title="Скачать">⬇️</button>' +
-                      '<button class="icon-btn" data-act="rename" data-id="' + it.id + '" title="Переименовать">✏️</button>' +
-                      '<button class="icon-btn danger" data-act="delete" data-id="' + it.id + '" title="В корзину">🗑️</button>';
-          }
-          return '<div class="file-row">' +
-            '<div class="file-name" data-act="' + (it.type === 'folder' && !inTrash ? 'open' : 'none') + '" data-id="' + it.id + '">' +
-              '<span class="file-ico">' + itemIcon(it) + '</span>' +
-              (previewKind(it.name, it.data) === 'image' ? '<img class="file-thumb" src="' + it.data + '" alt="" data-act="preview" data-id="' + it.id + '">' : '') +
-              '<span class="fname">' + escapeHtml(it.name) + '</span>' +
-            '</div>' +
-            '<div class="file-size">' + (it.type === 'folder' ? '—' : formatBytes(it.size)) + '</div>' +
-            '<div class="file-date">' + formatDate(it.created) + '</div>' +
-            '<div class="file-actions">' + actions + '</div>' +
-          '</div>';
-        });
-
         fileListEl.innerHTML =
-          '<div class="file-row head"><div>Имя</div><div>Размер</div><div>Изменён</div><div style="text-align:right;">Действия</div></div>' +
-          rows.join('');
-      }
-
-      function buildCrumbs(fs) {
-        var crumbs = [{ name: '🍌 Моё облако', id: null }];
-        var cur = nav.parent;
-        var chain = [];
-        var guard = 0;
-        while (cur && guard < 50) {
-          var it = findItem(fs, cur);
-          if (!it) break;
-          chain.unshift({ name: it.name, id: it.id });
-          cur = it.parent;
-          guard++;
-        }
-        return crumbs.concat(chain);
+          '<div class="file-row head"><div>Имя</div><div>Размер</div><div>Изменён</div><div style="text-align:right;">Действия</div></div>' + rows;
       }
 
       /* ---------- Действия ---------- */
-      function openFolder(id) {
-        nav.parent = id;
+      function openFolder(id, name) {
+        chain.push({ id: id, name: name });
+        nav.folder = id;
         nav.search = '';
         searchInput.value = '';
-        render();
-      }
-      function goToCrumb(id) {
-        if (id === 'trash') { nav.view = 'trash'; syncSideLinks(); }
-        nav.parent = (id === 'trash') ? nav.parent : id;
-        nav.search = ''; searchInput.value = '';
-        render();
+        loadView().catch(function (err) { toast(err.message); });
       }
 
       function createFolder() {
         var name = prompt('Название новой папки:', 'Новая папка');
-        if (!name) return;
-        name = name.trim();
-        if (!name) return;
-        var fs = getFS();
-        if (nameExists(fs, nav.parent, name)) { toast('Папка с таким именем уже есть'); return; }
-        fs.items.push({ id: uid(), name: name, type: 'folder', parent: nav.parent, size: 0, data: null, created: Date.now() });
-        saveFS(fs);
-        render();
-        toast('Папка «' + name + '» создана');
+        if (!name || !name.trim()) return;
+        api('POST', '/folders', { name: name.trim(), parentID: nav.folder || '' })
+          .then(function () { toast('Папка «' + name.trim() + '» создана'); return refresh(); })
+          .catch(function (err) { toast(err.message); });
       }
 
       function uploadFiles(files) {
-        if (!files || !files.length) return;
-        var fs = getFS();
-        var used = totalUsed();
-        Array.prototype.slice.call(files).forEach(function (f) {
-          if (used + f.size > QUOTA) { toast('Не хватает места в облаке'); return; }
-          var reader = new FileReader();
-          reader.onload = function () {
-            var fs2 = getFS();
-            var name = f.name;
-            var n = 1;
-            while (nameExists(fs2, nav.parent, name)) {
-              var dot = f.name.lastIndexOf('.');
-              name = (dot > 0 ? f.name.slice(0, dot) + ' (' + n + ')' + f.name.slice(dot) : f.name + ' (' + n + ')');
-              n++;
-            }
-            fs2.items.push({
-              id: uid(), name: name, type: 'file', parent: nav.parent,
-              size: f.size, data: reader.result, created: Date.now()
-            });
-            try {
-              saveFS(fs2);
-              used += f.size;
-              updateStorageBar();
-              render();
-              toast('Загружено: ' + name);
-            } catch (e) {
-              toast('Файл слишком большой для демо-хранилища браузера');
-            }
-          };
-          reader.readAsDataURL(f);
+        if (!files || !files.length || busy) return;
+        busy = true;
+        uploadBtn.disabled = true;
+        var list = Array.prototype.slice.call(files);
+        var chainP = Promise.resolve();
+        list.forEach(function (f) {
+          chainP = chainP.then(function () {
+            var fd = new FormData();
+            fd.append('file', f, f.name);
+            return api('POST', '/files?folderID=' + encodeURIComponent(nav.folder || ''), undefined, fd)
+              .then(function () { toast('Загружено на сервер: ' + f.name); })
+              .catch(function (err) { toast('«' + f.name + '»: ' + err.message); });
+          });
         });
-        fileInput.value = '';
+        chainP.then(function () {
+          busy = false;
+          uploadBtn.disabled = false;
+          fileInput.value = '';
+          return refresh();
+        });
+      }
+
+      function findFile(id) {
+        for (var i = 0; i < cache.files.length; i++) if (cache.files[i].id === id) return cache.files[i];
+        return null;
       }
 
       function downloadFile(id) {
-        var fs = getFS();
-        var it = findItem(fs, id);
-        if (!it || !it.data) return;
-        var a = document.createElement('a');
-        a.href = it.data;
-        a.download = it.name;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+        var f = findFile(id);
+        fetch(API + '/files/' + id + '/download', { headers: { 'Authorization': 'Bearer ' + token } })
+          .then(function (r) {
+            if (!r.ok) throw new Error('Ошибка ' + r.status);
+            return r.blob();
+          })
+          .then(function (blob) {
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = f ? f.name : 'file';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+          })
+          .catch(function (err) { toast(err.message); });
       }
 
-      // ---------- Просмотр файла без скачивания ----------
-      var IMG_EXT = ['jpg','jpeg','png','gif','webp','svg','bmp','avif'];
-      var VID_EXT = ['mp4','webm','mov','mkv','avi'];
-      var AUD_EXT = ['mp3','wav','ogg','flac','m4a'];
-      var TXT_EXT = ['txt','md','log','csv','json','yml','yaml','ini','env','xml','html','css','js','jsx','ts','tsx','py','go','java','c','cpp','h','sh','sql','srt'];
-
-      function previewKind(name, dataUrl) {
-        var ext = name.indexOf('.') >= 0 ? name.split('.').pop().toLowerCase() : '';
-        var comma = (dataUrl || '').indexOf(',');
-        var mime = comma > 0 ? (dataUrl || '').slice(5, comma) : '';
-        if (IMG_EXT.indexOf(ext) >= 0 || /^image\//.test(mime)) return 'image';
-        if (VID_EXT.indexOf(ext) >= 0 || /^video\//.test(mime)) return 'video';
-        if (AUD_EXT.indexOf(ext) >= 0 || /^audio\//.test(mime)) return 'audio';
-        if (ext === 'pdf' || mime === 'application/pdf') return 'pdf';
-        if (TXT_EXT.indexOf(ext) >= 0 || /^text\//.test(mime)) return 'text';
-        return 'other';
-      }
-
-      var pvOverlay = document.getElementById('pvOverlay');
-      var pvTitle = document.getElementById('pvTitle');
-      var pvBody = document.getElementById('pvBody');
+      // ---------- Превью: байты отдаёт БЭКЕНД, рендерит preview.js ----------
+      var pvOverlay = $('pvOverlay');
+      var pvBody = $('pvBody');
 
       function closePreview() {
+        if (window.BananaPreview) window.BananaPreview.close();
         pvOverlay.hidden = true;
-        pvBody.innerHTML = ''; // останавливаем воспроизведение видео/аудио
+        pvBody.innerHTML = '';
       }
 
       function openPreview(id) {
-        var fs = getFS();
-        var it = findItem(fs, id);
-        if (!it || it.type !== 'file') return;
-        var kind = previewKind(it.name, it.data);
-        pvTitle.textContent = it.name;
-        var html;
-        if (kind === 'image')      html = '<img class="pv-media" src="' + it.data + '" alt="">';
-        else if (kind === 'video') html = '<video class="pv-media" src="' + it.data + '" controls autoplay playsinline></video>';
-        else if (kind === 'audio') html = '<audio class="pv-audio" src="' + it.data + '" controls autoplay></audio>';
-        else if (kind === 'pdf')   html = '<iframe class="pv-frame" src="' + it.data + '"></iframe>';
-        else if (kind === 'text') {
-          var txt = '';
-          try { txt = decodeURIComponent(escape(atob((it.data.split(',')[1] || '').replace(/-/g,'+').replace(/_/g,'/')))); } catch (e) { txt = ''; }
-          if (!txt) { try { txt = atob(it.data.split(',')[1] || ''); } catch (e) {} }
-          if (txt.length > 500000) txt = txt.slice(0, 500000) + '\n\n… файл обрезан в превью';
-          html = txt ? '<pre class="pv-code">' + escapeHtml(txt) + '</pre>' : '<div class="pv-note">Не удалось прочитать содержимое 😕</div>';
-        }
-        else html = '<div class="pv-note">Для этого типа предпросмотр не сделан.' +
-                    '<a class="pv-open" href="' + it.data + '" download="' + escapeHtml(it.name) + '">Скачать вместо просмотра ⬇️</a></div>';
-        pvBody.innerHTML = html;
-        pvOverlay.hidden = false;
+        var f = findFile(id);
+        if (!f) return;
+        if (!window.BananaPreview) { toast('preview.js не подключён'); return; }
+        toast('Загружаем файл с сервера…');
+        fetch(API + '/files/' + id + '/preview', { headers: { 'Authorization': 'Bearer ' + token } })
+          .then(function (r) {
+            if (!r.ok) throw new Error('Ошибка ' + r.status);
+            return r.blob();
+          })
+          .then(function (blob) {
+            window.BananaPreview.open({ name: f.name, size: f.size, blob: blob });
+          })
+          .catch(function (err) { toast('Не удалось получить файл: ' + err.message); });
       }
 
-      document.getElementById('pvClose').addEventListener('click', closePreview);
+      $('pvClose').addEventListener('click', closePreview);
       pvOverlay.addEventListener('click', function (e) { if (e.target === pvOverlay) closePreview(); });
       document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !pvOverlay.hidden) closePreview(); });
 
-      function renameItem(id) {
-        var fs = getFS();
-        var it = findItem(fs, id);
-        if (!it) return;
-        var name = prompt('Новое имя:', it.name);
-        if (!name) return;
-        name = name.trim();
-        if (!name || name === it.name) return;
-        if (nameExists(fs, it.parent, name, it.id)) { toast('Такое имя уже занято'); return; }
-        it.name = name;
-        saveFS(fs);
-        render();
-        toast('Переименовано в «' + name + '»');
+      function renameFile(id) {
+        var f = findFile(id);
+        if (!f) return;
+        var name = prompt('Новое имя:', f.name);
+        if (!name || !name.trim() || name.trim() === f.name) return;
+        api('PATCH', '/files/' + id, { name: name.trim() })
+          .then(function () { toast('Переименовано'); return refresh(); })
+          .catch(function (err) { toast(err.message); });
       }
-
-      // Удаление = перенос в корзину (мягкое удаление)
-      function deleteItem(id) {
-        var fs = getFS();
-        var it = findItem(fs, id);
-        if (!it) return;
-
-        function moveToTrash(item, fsRef) {
-          item.prevParent = item.parent;
-          item.parent = 'trash';
-          if (item.type === 'folder') {
-            fsRef.items.forEach(function (ch) {
-              if (ch.parent === item.id) moveToTrash(ch, fsRef);
-            });
-          }
-        }
-        moveToTrash(it, fs);
-        saveFS(fs);
-        updateStorageBar();
-        render();
-        toast('«' + it.name + '» перемещено в корзину');
+      function renameFolder(id) {
+        var fo = null;
+        cache.folders.forEach(function (x) { if (x.id === id) fo = x; });
+        if (!fo) return;
+        var name = prompt('Новое имя:', fo.name);
+        if (!name || !name.trim() || name.trim() === fo.name) return;
+        api('PATCH', '/folders/' + id, { name: name.trim() })
+          .then(function () { toast('Переименовано'); return refresh(); })
+          .catch(function (err) { toast(err.message); });
       }
-
+      function deleteFile(id) {
+        api('DELETE', '/files/' + id)
+          .then(function () { toast('Перемещено в корзину'); return refresh(); })
+          .catch(function (err) { toast(err.message); });
+      }
+      function deleteFolder(id) {
+        api('DELETE', '/folders/' + id)
+          .then(function () { toast('Папка перемещена в корзину'); return refresh(); })
+          .catch(function (err) { toast(err.message); });
+      }
       function restoreItem(id) {
-        var fs = getFS();
-        var it = findItem(fs, id);
-        if (!it) return;
-        var target = (it.prevParent !== undefined && it.prevParent !== 'trash') ? it.prevParent : null;
-        // если родитель удалён навсегда — кидаем в корень
-        if (target !== null && !findItem(fs, target)) target = null;
-        if (nameExists(fs, target, it.name, it.id)) {
-          it.name = it.name + ' (восстановлено)';
-        }
-        it.parent = target;
-        delete it.prevParent;
-        saveFS(fs);
-        updateStorageBar();
-        render();
-        toast('«' + it.name + '» восстановлено');
+        api('POST', '/trash/' + id + '/restore')
+          .then(function () { toast('Восстановлено'); return refresh(); })
+          .catch(function (err) { toast(err.message); });
       }
-
       function purgeItem(id) {
-        var fs = getFS();
-        var it = findItem(fs, id);
-        if (!it) return;
-        if (!confirm('Удалить «' + it.name + '» навсегда? Это действие нельзя отменить.')) return;
-        var toRemove = [it.id];
-        if (it.type === 'folder') {
-          fs.items.forEach(function (ch) { if (ch.parent === it.id) toRemove.push(ch.id); });
-        }
-        // удаляем рекурсивно всех потомков
-        var changed = true;
-        while (changed) {
-          changed = false;
-          fs.items.forEach(function (x) {
-            if (toRemove.indexOf(x.id) < 0 && toRemove.indexOf(x.parent) >= 0) {
-              toRemove.push(x.id); changed = true;
-            }
-          });
-        }
-        fs.items = fs.items.filter(function (x) { return toRemove.indexOf(x.id) < 0; });
-        saveFS(fs);
-        updateStorageBar();
-        render();
-        toast('Удалено навсегда');
+        if (!confirm('Удалить навсегда? Это действие нельзя отменить.')) return;
+        api('DELETE', '/trash/' + id)
+          .then(function () { toast('Удалено навсегда'); return refresh(); })
+          .catch(function (err) { toast(err.message); });
       }
-
       function emptyTrash() {
-        var fs = getFS();
         if (!confirm('Очистить корзину полностью?')) return;
-        fs.items = fs.items.filter(function (it) { return it.parent !== 'trash'; });
-        // и всё, что лежало в удалённых папках корзины
-        var trashIds = fs.items.filter(function (it) { return it.parent === 'trash'; }).map(function (it) { return it.id; });
-        var changed = true;
-        while (changed) {
-          changed = false;
-          fs.items.forEach(function (x) {
-            if (trashIds.indexOf(x.id) < 0 && trashIds.indexOf(x.parent) >= 0) { trashIds.push(x.id); changed = true; }
+        var chainP = Promise.resolve();
+        cache.trash.forEach(function (it) {
+          chainP = chainP.then(function () {
+            return api('DELETE', '/trash/' + it.id).catch(function () {});
           });
-        }
-        fs.items = fs.items.filter(function (x) { return trashIds.indexOf(x.id) < 0; });
-        saveFS(fs);
-        updateStorageBar();
-        render();
-        toast('Корзина очищена');
+        });
+        chainP.then(function () { toast('Корзина очищена'); return refresh(); });
       }
 
       /* ---------- События облака ---------- */
@@ -1097,21 +1040,35 @@
         if (!el) return;
         var act = el.getAttribute('data-act');
         var id = el.getAttribute('data-id');
-        if (act === 'open') openFolder(id);
+        if (act === 'open') openFolder(id, el.getAttribute('data-name'));
         else if (act === 'preview') openPreview(id);
         else if (act === 'download') downloadFile(id);
-        else if (act === 'rename') renameItem(id);
-        else if (act === 'delete') deleteItem(id);
+        else if (act === 'rename-file') renameFile(id);
+        else if (act === 'rename-folder') renameFolder(id);
+        else if (act === 'delete-file') deleteFile(id);
+        else if (act === 'delete-folder') deleteFolder(id);
         else if (act === 'restore') restoreItem(id);
         else if (act === 'purge') purgeItem(id);
       });
       fileListEl.addEventListener('dblclick', function (e) {
         var el = e.target.closest('.file-name[data-act="open"]');
-        if (el) openFolder(el.getAttribute('data-id'));
+        if (el) openFolder(el.getAttribute('data-id'), el.getAttribute('data-name'));
       });
       breadcrumbEl.addEventListener('click', function (e) {
         var id = e.target.getAttribute && e.target.getAttribute('data-crumb');
-        if (id !== null && id !== undefined) goToCrumb(id === 'null' ? null : id);
+        if (id === null || id === undefined) return;
+        if (id === 'trash') { nav.view = 'trash'; syncSideLinks(); nav.search = ''; searchInput.value = ''; loadView(); return; }
+        if (id === 'null') { chain = []; nav.folder = null; }
+        else {
+          var idx = -1;
+          chain.forEach(function (c, i) { if (c.id === id) idx = i; });
+          chain = idx >= 0 ? chain.slice(0, idx + 1) : [];
+          nav.folder = id;
+        }
+        nav.view = 'files';
+        syncSideLinks();
+        nav.search = ''; searchInput.value = '';
+        loadView().catch(function (err) { toast(err.message); });
       });
 
       newFolderBtn.addEventListener('click', createFolder);
@@ -1132,52 +1089,45 @@
       sideLinks.forEach(function (l) {
         l.addEventListener('click', function () {
           nav.view = l.getAttribute('data-view');
-          nav.parent = null;
+          nav.folder = null;
+          chain = [];
           nav.search = ''; searchInput.value = '';
           syncSideLinks();
-          render();
+          loadView().catch(function (err) { toast(err.message); });
         });
       });
 
       // Drag & drop файлов в текущую папку
       document.addEventListener('dragover', function (e) { e.preventDefault(); });
       document.addEventListener('drop', function (e) {
-        if (cloudView.hidden || nav.view === 'trash') return;
+        if ($('cloudView').hidden || nav.view === 'trash') return;
         e.preventDefault();
         if (e.dataTransfer && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
       });
 
-      $('logoutBtn').addEventListener('click', function () {
-        clearSession();
-        currentUser = null;
-        cloudView.hidden = true;
-        document.body.classList.remove('in-cloud');
-        updateSessionNote();
-        window.scrollTo(0, 0);
-        showMsg('Вы вышли из аккаунта', '');
-      });
+      $('logoutBtn').addEventListener('click', doLogout);
       $('cloudLogo').addEventListener('click', function () {
-        nav.parent = null; nav.search = ''; searchInput.value = '';
-        render();
+        nav.folder = null; chain = []; nav.view = 'files';
+        nav.search = ''; searchInput.value = '';
+        syncSideLinks();
+        loadView().catch(function (err) { toast(err.message); });
         window.scrollTo(0, 0);
       });
 
       /* ---------- Вход в облако ---------- */
-      function enterCloud(nickname) {
-        currentUser = nickname;
-        fsKey = 'banana_fs_' + nickname.toLowerCase();
-        ensureFS(nickname);
-        nav = { parent: null, view: 'files', search: '' };
+      function enterCloud(email) {
+        currentUser = email;
+        nav = { folder: null, view: 'files', search: '' };
+        chain = [];
         searchInput.value = '';
         syncSideLinks();
-        $('userName').textContent = nickname;
-        $('userAvatar').textContent = nickname.charAt(0).toUpperCase();
-        updateStorageBar();
-        render();
-        cloudView.hidden = false;
+        $('userName').textContent = email;
+        $('userAvatar').textContent = email.charAt(0).toUpperCase();
+        $('cloudView').hidden = false;
         document.body.classList.add('in-cloud');
         window.scrollTo(0, 0);
-        toast('Добро пожаловать в BANANA, ' + nickname + '! 🍌');
+        toast('Добро пожаловать в BANANA, ' + email + '! 🍌');
+        refresh();
       }
 
       /* ===================== АнимАЦИИ ПОСАДОЧНОЙ ===================== */
@@ -1199,8 +1149,7 @@
       /* ===================== ИНИЦИАЛИЗАЦИЯ ===================== */
       setMode('register');
       updateSessionNote();
-      var sessionOnLoad = getSession();
-      if (sessionOnLoad) enterCloud(sessionOnLoad);
+      if (token && savedEmail) enterCloud(savedEmail);
     })();
   </script>
 </body>

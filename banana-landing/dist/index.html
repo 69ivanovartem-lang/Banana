@@ -980,7 +980,7 @@
           if (txt.length > 500000) txt = txt.slice(0, 500000) + '\n\n… файл обрезан в превью';
           html = txt ? '<pre class="pv-code">' + escapeHtml(txt) + '</pre>' : '<div class="pv-note">Не удалось прочитать содержимое 😕</div>';
         }
-        else html = '<div class="pv-note">Для этого типа предпросмотр не сделан.' +
+        else html = '<div class="pv-note">Для этого типа предпросмотр недоступен.' +
                     '<a class="pv-open" href="' + it.data + '" download="' + escapeHtml(it.name) + '">Скачать вместо просмотра ⬇️</a></div>';
         pvBody.innerHTML = html;
         pvOverlay.hidden = false;
